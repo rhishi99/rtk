@@ -2528,12 +2528,18 @@ fn run_cli() -> Result<i32> {
     // Skip for Gain (shows its own inline warning), Init/Verify (manage the
     // hook themselves), and Hook: its stderr lands in the agent's hook
     // stream, and the parse behind the check has no place on the hook path.
+    // Rewrite is part of the hook too: its stdout and stderr are a protocol
+    // channel the calling agent parses, and on Windows the agent merges stderr
+    // into its context, so one stray nag costs more tokens than the command
+    // saved. The nag only ever fired for users with Claude Code installed
+    // without the rtk hook, which is why CI (no `~/.claude`) never caught it.
     if !matches!(
         cli.command,
         Commands::Gain(..)
             | Commands::Init { .. }
             | Commands::Verify { .. }
             | Commands::Hook { .. }
+            | Commands::Rewrite { .. }
     ) {
         hooks::hook_check::maybe_warn();
     }
