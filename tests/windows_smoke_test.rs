@@ -7,6 +7,8 @@
 //! genuinely different on Windows — CRLF line endings, backslash paths, paths
 //! containing spaces, and which shell `rtk summary` hands a command to.
 
+mod common;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -16,7 +18,7 @@ use std::process::{Command, Output, Stdio};
 /// compile-time constant, not an environment variable, so the config file
 /// location cannot be redirected — these tests only ever read it.)
 fn rtk_in(dir: &Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_rtk"));
+    let mut c = common::rtk_command();
     c.env("RTK_DB_PATH", dir.join("history.db"))
         .env("RTK_TELEMETRY_DISABLED", "1");
     c
