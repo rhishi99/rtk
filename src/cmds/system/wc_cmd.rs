@@ -7,12 +7,26 @@
 //! - `wc -c file.py`  → `978`
 //! - `wc -l *.py`     → table with common path prefix stripped
 
+use super::native_wc::native_wc;
 use crate::core::runner::{self, RunOptions};
 use crate::core::shell::display_args;
 use crate::core::utils::{ChildArgExt, resolved_command};
 use anyhow::Result;
 
 pub fn run(args: &[String], verbose: u8) -> Result<i32> {
+    // A stock Windows install has no `wc`: count in-process, then filter and
+    // track exactly as the output of the real binary would be.
+    if cfg!(windows) {
+        let mode = detect_mode(args);
+        return runner::run_native_filtered(
+            "wc",
+            &display_args(args),
+            || native_wc(args, verbose),
+            |stdout, _| filter_wc_output(stdout, &mode),
+            RunOptions::stdout_only(),
+        );
+    }
+
     let mut cmd = resolved_command("wc");
     cmd.child_args(args);
 

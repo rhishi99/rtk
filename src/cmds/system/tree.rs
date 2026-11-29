@@ -7,12 +7,25 @@
 //! unless -a flag is present (respecting user intent).
 
 use super::constants::NOISE_DIRS;
+use super::native_tree::native_tree;
 use crate::core::runner::{self, RunOptions};
 use crate::core::shell::display_args;
 use crate::core::utils::{ChildArgExt, resolved_command, tool_exists};
 use anyhow::Result;
 
 pub fn run(args: &[String], verbose: u8) -> Result<i32> {
+    // Windows ships its own `tree.com`, which rejects GNU flags (`-L`, `-I`).
+    // Render in-process instead and filter and track the result as usual.
+    if cfg!(windows) {
+        return runner::run_native_filtered(
+            "tree",
+            &display_args(args),
+            || native_tree(args, verbose),
+            |raw, _| tree_filter_verbose(raw, verbose),
+            RunOptions::stdout_only().no_trailing_newline(),
+        );
+    }
+
     if !tool_exists("tree") {
         anyhow::bail!(
             "tree command not found. Install it first:\n\
@@ -39,26 +52,29 @@ pub fn run(args: &[String], verbose: u8) -> Result<i32> {
         cmd,
         "tree",
         &display_args(args),
-        |raw| {
-            let filtered = filter_tree_output(raw);
-            if verbose > 0 {
-                eprintln!(
-                    "Lines: {} → {} ({}% reduction)",
-                    raw.lines().count(),
-                    filtered.lines().count(),
-                    if raw.lines().count() > 0 {
-                        100 - (filtered.lines().count() * 100 / raw.lines().count())
-                    } else {
-                        0
-                    }
-                );
-            }
-            filtered
-        },
+        |raw| tree_filter_verbose(raw, verbose),
         RunOptions::stdout_only()
             .early_exit_on_failure()
             .no_trailing_newline(),
     )
+}
+
+/// [`filter_tree_output`], reporting the reduction on stderr under `-v`.
+fn tree_filter_verbose(raw: &str, verbose: u8) -> String {
+    let filtered = filter_tree_output(raw);
+    if verbose > 0 {
+        eprintln!(
+            "Lines: {} → {} ({}% reduction)",
+            raw.lines().count(),
+            filtered.lines().count(),
+            if raw.lines().count() > 0 {
+                100 - (filtered.lines().count() * 100 / raw.lines().count())
+            } else {
+                0
+            }
+        );
+    }
+    filtered
 }
 
 fn filter_tree_output(raw: &str) -> String {

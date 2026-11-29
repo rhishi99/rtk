@@ -1,6 +1,7 @@
 //! Filters directory listings into a compact tree format.
 
 use super::constants::NOISE_DIRS;
+use super::native_ls::native_ls;
 use crate::core::arg_tokenizer::{
     self, Abbreviation, Attachment, Dialect, Flag, Grammar, Token, TokenKind, ValueSpec,
 };
@@ -309,15 +310,28 @@ pub fn run(args: &[String], verbose: u8) -> Result<i32> {
         child_args,
     } = plan(args);
 
-    let mut cmd = resolved_command("ls");
-    cmd.env("LC_ALL", "C");
-    cmd.child_args(&child_args);
-
     let label = if args.is_empty() {
         ".".to_string()
     } else {
         display_args(args)
     };
+
+    // A stock Windows install has no `ls`: list in-process in `ls -l` shape and
+    // hand it to the same `render` (noise filter, cap, recovery hint) and
+    // tracking as the output of the real binary.
+    if cfg!(windows) {
+        return runner::run_native_filtered(
+            "ls",
+            &label,
+            || native_ls(&child_args, verbose),
+            |raw, _| render(raw, None, show_all, show_long, verbose),
+            RunOptions::stdout_only().no_trailing_newline(),
+        );
+    }
+
+    let mut cmd = resolved_command("ls");
+    cmd.env("LC_ALL", "C");
+    cmd.child_args(&child_args);
 
     let native = native_listing(args);
     let listed = native

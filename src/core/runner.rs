@@ -685,6 +685,66 @@ where
     )
 }
 
+/// What a command rtk ran in-process, with no child, produced.
+#[derive(Debug, Default)]
+pub struct NativeOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
+/// The in-process twin of [`run_filtered_with_exit`], for a tool rtk implements
+/// itself because the host has no binary for it (ls, tree and wc on Windows).
+///
+/// `produce` returns the raw output the real tool would have printed. From
+/// there it takes the same road as a child's output: the module's own filter,
+/// the never-worse guard, printing, and token tracking. A failed run (non-zero
+/// exit) prints raw stdout and stderr untouched, as `early_exit_on_failure`
+/// does for a child.
+pub fn run_native_filtered<P, F>(
+    tool_name: &str,
+    args_display: &str,
+    produce: P,
+    filter_fn: F,
+    opts: RunOptions<'_>,
+) -> Result<i32>
+where
+    P: FnOnce() -> Result<NativeOutput>,
+    F: Fn(&str, i32) -> String,
+{
+    let timer = tracking::TimedExecution::start();
+    let cmd_label = crate::core::shell::with_args(tool_name, args_display);
+    let result = produce()?;
+    let raw = result.stdout.as_str();
+
+    if result.exit_code != 0 {
+        if !result.stdout.trim().is_empty() {
+            print!("{}", result.stdout);
+        }
+        if !result.stderr.trim().is_empty() {
+            eprint!("{}", result.stderr);
+        }
+        timer.track(&cmd_label, &format!("rtk {}", cmd_label), raw, raw);
+        return Ok(result.exit_code);
+    }
+
+    let filtered = filter_fn(raw, result.exit_code);
+    let shown = if opts.no_trailing_newline {
+        let guarded = guard_stdout(raw, &filtered, opts.clean_outputs).to_string();
+        print!("{}", guarded);
+        guarded
+    } else {
+        emit(&filtered, None, raw, opts.clean_outputs)
+    };
+    if !result.stderr.trim().is_empty() {
+        eprint!("{}", result.stderr);
+    }
+
+    let emitted = format!("{}{}", shown, result.stderr);
+    timer.track(&cmd_label, &format!("rtk {}", cmd_label), raw, &emitted);
+    Ok(result.exit_code)
+}
+
 pub fn run_passthrough(tool: &str, args: &[std::ffi::OsString], verbose: u8) -> Result<i32> {
     if verbose > 0 {
         eprintln!("{} passthrough: {:?}", tool, args);
