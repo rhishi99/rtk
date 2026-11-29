@@ -559,6 +559,58 @@ fn compact_ls(
     show_all: bool,
     show_long: bool,
 ) -> (String, usize, Vec<String>, Vec<String>) {
+    // `ls A B` and `ls -R` print a `DIR:` header before each directory. Compact each
+    // block on its own and keep its header, or entries of different directories run together.
+    let mut sections: Vec<(Option<&str>, Vec<&str>)> = vec![(None, Vec::new())];
+    for line in raw.lines() {
+        if is_dir_header(line) {
+            sections.push((Some(line), Vec::new()));
+        } else if let Some((_, body)) = sections.last_mut() {
+            body.push(line);
+        }
+    }
+    if sections.len() == 1 {
+        return compact_block(raw, show_all, show_long);
+    }
+
+    let mut out = String::new();
+    let mut parsed_total = 0;
+    let mut truncated_all = Vec::new();
+    let mut filtered_all = Vec::new();
+    for (header, body) in sections {
+        // Nothing before the first header: no file operands were given.
+        if header.is_none() && body.iter().all(|l| l.is_empty()) {
+            continue;
+        }
+        let (entries, parsed, truncated, filtered) =
+            compact_block(&body.join("\n"), show_all, show_long);
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if let Some(header) = header {
+            out.push_str(header);
+            out.push('\n');
+        }
+        out.push_str(&entries);
+        parsed_total += parsed;
+        truncated_all.extend(truncated);
+        filtered_all.extend(filtered);
+    }
+    (out, parsed_total, truncated_all, filtered_all)
+}
+
+/// A `DIR:` line that `ls` prints above each directory when given several operands or `-R`.
+/// A long-format entry line always carries a date, so a line without one cannot be an entry.
+fn is_dir_header(line: &str) -> bool {
+    line.ends_with(':') && LS_DATE_RE.find(line).is_none()
+}
+
+/// Compact one block of `ls -la` lines (a single directory's listing).
+fn compact_block(
+    raw: &str,
+    show_all: bool,
+    show_long: bool,
+) -> (String, usize, Vec<String>, Vec<String>) {
     let mut dirs: Vec<(String, Option<String>)> = Vec::new(); // (name, octal_perms)
     let mut files: Vec<(String, String, Option<String>)> = Vec::new(); // (name, size, octal_perms)
     let mut lines_seen: usize = 0;
@@ -1555,5 +1607,74 @@ mod tests {
         let (entries, parsed_count, _truncated, _hidden) = compact_ls(input, false, false);
         assert_eq!(parsed_count, 0);
         assert!(entries.is_empty());
+    }
+
+    // --- multi-operand listings: per-directory headers (native ls on Windows) ---
+
+    fn native_render(operands: &[&str]) -> (String, crate::core::runner::NativeOutput) {
+        let mut argv = vec!["-l".to_string(), "--".to_string()];
+        argv.extend(operands.iter().map(|s| s.to_string()));
+        let out = native_ls(&argv, 0).unwrap();
+        (render(&out.stdout, None, false, false, 0), out)
+    }
+
+    fn fixture() -> (tempfile::TempDir, String, String, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("alpha");
+        let b = temp.path().join("beta");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(a.join("a1.txt"), "x").unwrap();
+        std::fs::write(b.join("b1.txt"), "x").unwrap();
+        let a = a.to_string_lossy().into_owned();
+        let b = b.to_string_lossy().into_owned();
+        let f = temp.path().join("top.txt");
+        std::fs::write(&f, "x").unwrap();
+        let f = f.to_string_lossy().into_owned();
+        (temp, a, b, f)
+    }
+
+    #[test]
+    fn test_one_dir_has_no_header() {
+        let (_t, a, _b, _f) = fixture();
+        let (shown, _) = native_render(&[&a]);
+        assert_eq!(shown, "a1.txt\n");
+    }
+
+    #[test]
+    fn test_two_dirs_get_headers_and_blank_separator() {
+        let (_t, a, b, _f) = fixture();
+        let (shown, out) = native_render(&[&a, &b]);
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(shown, format!("{a}:\na1.txt\n\n{b}:\nb1.txt\n"));
+    }
+
+    #[test]
+    fn test_file_operand_listed_first_without_header() {
+        let (_t, a, _b, f) = fixture();
+        // Directory given first, file second: the file still prints first, as in ls.
+        let (shown, _) = native_render(&[&a, &f]);
+        assert_eq!(shown, format!("{f}\n\n{a}:\na1.txt\n"));
+    }
+
+    #[test]
+    fn test_missing_operand_errors_but_others_still_listed() {
+        let (t, a, b, _f) = fixture();
+        let missing = t.path().join("nope").to_string_lossy().into_owned();
+        let (shown, out) = native_render(&[&a, &missing, &b]);
+        assert_eq!(out.exit_code, 2);
+        assert!(out.stderr.contains("cannot access"), "{}", out.stderr);
+        assert!(out.stderr.contains("nope"), "{}", out.stderr);
+        assert_eq!(shown, format!("{a}:\na1.txt\n\n{b}:\nb1.txt\n"));
+    }
+
+    #[test]
+    fn test_compact_keeps_recursive_headers() {
+        let input = "src:\ntotal 1\n-rw-r--r-- 1 u g 1 Jan 01 12:00 a.rs\n\n\
+                     src/sub:\ntotal 1\n-rw-r--r-- 1 u g 1 Jan 01 12:00 b.rs\n";
+        let (entries, parsed, _t, filtered) = compact_ls(input, false, false);
+        assert_eq!(entries, "src:\na.rs\n\nsrc/sub:\nb.rs\n");
+        assert_eq!(parsed, 2);
+        assert!(filtered.is_empty(), "{filtered:?}");
     }
 }

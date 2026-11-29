@@ -241,35 +241,49 @@ pub fn native_ls(args: &[String], verbose: u8) -> Result<NativeOutput> {
     let mut exit_code = 0;
     let many = config.paths.len() > 1;
 
-    let mut first = true;
+    // Like `ls`, report missing operands first, list non-directory operands
+    // together with no header, then each directory under its own `DIR:` header.
+    let mut files: Vec<(&String, PathBuf)> = Vec::new();
+    let mut dirs: Vec<(&String, PathBuf)> = Vec::new();
     for path_str in &config.paths {
         let path = PathBuf::from(path_str);
-        let meta = match fs::metadata(&path) {
-            Ok(m) => m,
+        match fs::metadata(&path) {
+            Ok(m) if m.is_dir() && !config.directory => dirs.push((path_str, path)),
+            Ok(_) => files.push((path_str, path)),
             Err(_) => {
                 stderr.push_str(&format!(
                     "ls: cannot access '{}': No such file or directory\n",
                     path_str
                 ));
                 exit_code = 2;
-                continue;
             }
-        };
-
-        if !first {
-            stdout.push('\n');
         }
-        first = false;
+    }
 
-        if meta.is_dir() && !config.directory {
-            let header = (many || config.recursive).then_some(path_str.as_str());
-            if let Err(e) = list_dir(&path, header, &config, &mut stdout) {
-                stderr.push_str(&format!("ls: cannot open directory '{}': {}\n", path_str, e));
-                exit_code = 2;
-            }
-        } else if let Ok(entry) = LsEntry::from_path(path_str.clone(), &path) {
+    for (path_str, path) in &files {
+        if let Ok(entry) = LsEntry::from_path((*path_str).clone(), path) {
             stdout.push_str(&entry.line());
             stdout.push('\n');
+        }
+    }
+
+    for (path_str, path) in &dirs {
+        let header = (many || config.recursive).then_some(path_str.as_str());
+        let mut block = String::new();
+        match list_dir(path, header, &config, &mut block) {
+            Ok(()) => {
+                if !stdout.is_empty() {
+                    stdout.push('\n');
+                }
+                stdout.push_str(&block);
+            }
+            Err(e) => {
+                stderr.push_str(&format!(
+                    "ls: cannot open directory '{}': {}\n",
+                    path_str, e
+                ));
+                exit_code = 2;
+            }
         }
     }
 
