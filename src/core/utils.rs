@@ -602,6 +602,14 @@ pub fn resolve_binary(name: &str) -> Result<PathBuf> {
     which::which(name).context(format!("Binary '{}' not found on PATH", name))
 }
 
+/// Whether non-error stderr diagnostics are silenced: `RTK_QUIET=1` or
+/// `hooks.quiet` in the config file. The config read is cached per process
+/// (`cached_config`), as this sits on the command-resolution path.
+fn diagnostics_quiet() -> bool {
+    user_env::var("RTK_QUIET").as_deref() == Some("1")
+        || crate::core::config::cached_config().hooks.quiet
+}
+
 /// Create a `Command` with PATHEXT-aware binary resolution.
 ///
 /// Drop-in replacement for `Command::new(name)` that works on Windows
@@ -628,7 +636,8 @@ pub fn resolved_command(name: &str) -> Command {
             // On Windows, resolution failure likely means a .CMD/.BAT wrapper
             // wasn't found — always warn so users have a signal.
             // On Unix, this is less common; only log in debug builds.
-            if cfg!(any(target_os = "windows", debug_assertions)) {
+            // Respect quiet mode: RTK_QUIET=1 or hooks.quiet in the config.
+            if !diagnostics_quiet() && cfg!(any(target_os = "windows", debug_assertions)) {
                 eprintln!(
                     "rtk: Failed to resolve '{}' via PATH, falling back to direct exec: {}",
                     name, e

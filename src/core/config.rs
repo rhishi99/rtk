@@ -150,6 +150,13 @@ pub struct HooksConfig {
     #[serde(default)]
     pub suppress_hook_warning: bool,
 
+    /// Suppress non-error diagnostic output to stderr during hook execution.
+    /// When true, only actual errors are written to stderr; informational
+    /// messages (PATH resolution warnings, etc.) are silenced. This prevents
+    /// stderr pollution in AI agent contexts that merge stderr into the prompt.
+    #[serde(default)]
+    pub quiet: bool,
+
     /// Rewrite unambiguously-fish scripts (`if … end` blocks, `; and` chains)
     /// to `rtk run --shell fish -c '<script>'` on Claude Code's own hook, so a
     /// host that evaluates command strings with a POSIX layer does not fail on
@@ -612,6 +619,19 @@ exclude_commands = ["curl", "gh"]
         assert_eq!(AwarenessLevel::Default.to_string(), "default");
         assert_eq!(AwarenessLevel::High.to_string(), "high");
         assert_eq!(AwarenessLevel::Full.to_string(), "full");
+    }
+
+    #[test]
+    fn test_hooks_quiet_defaults_off_and_deserializes() {
+        // Off unless asked for: existing users see no change.
+        assert!(!Config::default().hooks.quiet);
+
+        let config: Config = toml::from_str("[hooks]\nquiet = true\n").expect("valid toml");
+        assert!(config.hooks.quiet);
+
+        // A config predating the field must still parse.
+        let config: Config = toml::from_str("[hooks]\n").expect("valid toml");
+        assert!(!config.hooks.quiet);
     }
 
     #[test]
